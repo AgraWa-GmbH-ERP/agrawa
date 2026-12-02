@@ -63,7 +63,7 @@
             <td>{{ frappe.db.get_value("Item", item.item_code, "custom_packaging_unit") or '' }}</td>
             <td>{{ item.item_code }}</td>
             <td class="text-right">{{ item.qty }}</td>
-            <td>{{ item.stock_uom or '' }}</td>
+            <td>{{ item.uom or '' }}</td>
         </tr>
         {% endfor %}
 
