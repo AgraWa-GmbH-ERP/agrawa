@@ -133,7 +133,7 @@
             <td>{{ item.item_code }}</td>
             <td class="text-right">{{ format_currency(item.rate) }}</td>
             <td class="text-right">{{ item.qty }}</td>
-            <td>{{ item.stock_uom or '' }}</td>
+            <td>{{ item.uom or '' }}</td>
             <td class="text-right">{{ format_currency(item.amount) }}</td>
         </tr>
         {% endfor %}
