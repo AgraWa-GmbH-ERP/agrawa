@@ -66,6 +66,51 @@ def get_linked_lines(doc) -> dict:
 	return lines
 
 
+@frappe.whitelist(methods=["GET"])
+def get_qty_deviations(doctype: str, name: str) -> dict:
+	"""Lines of a draft Purchase Receipt / Delivery Note that deviate from the ordered qty by more
+	than the tolerance, for the confirmation before submit.
+
+	The total is what the order line would hold after submit: received / delivered so far plus
+	this document. It is compared with the original order qty. Exactly the tolerance is accepted.
+	"""
+	if doctype not in SOURCES:
+		frappe.throw(_("Quantity deviation check is not available for {0}").format(_(doctype)))
+
+	doc = frappe.get_doc(doctype, name)
+	doc.check_permission("read")
+	tolerance = get_tolerance()
+	result = {"tolerance": tolerance, "lines": []}
+	if doc.docstatus != 0 or doc.is_return or doc.get("custom_partial_delivery"):
+		return result
+
+	source = SOURCES[doctype]
+	fields = ["idx", "item_code", "item_name", "uom", "qty", "custom_original_qty", source.total_field]
+	for lines in get_linked_lines(doc).values():
+		for line_name, doc_qty in lines.items():
+			line = frappe.db.get_value(f"{source.order_doctype} Item", line_name, fields, as_dict=True)
+			ordered = flt(line.custom_original_qty) or flt(line.qty)
+			total = flt(line.get(source.total_field)) + doc_qty
+			if not ordered:
+				continue
+
+			deviation = flt((total - ordered) / ordered * 100, 6)
+			if abs(deviation) > tolerance:
+				result["lines"].append(
+					{
+						"idx": line.idx,
+						"item_code": line.item_code,
+						"item_name": line.item_name,
+						"uom": line.uom,
+						"ordered": ordered,
+						"total": total,
+						"deviation": deviation,
+					}
+				)
+
+	return result
+
+
 def adjust_orders_on_submit(doc, method=None):
 	"""Purchase Receipt / Delivery Note submitted: order lines follow the total received / delivered qty.
 
