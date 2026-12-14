@@ -7,7 +7,9 @@
  "field_order": [
   "enable_exclusion",
   "excluded_item_groups",
-  "excluded_items"
+  "excluded_items",
+  "sales_order_delivery_section",
+  "service_item_group"
  ],
  "fields": [
   {
@@ -27,13 +29,26 @@
    "fieldtype": "Table MultiSelect",
    "label": "Excluded Items",
    "options": "Excluded Items"
+  },
+  {
+   "fieldname": "sales_order_delivery_section",
+   "fieldtype": "Section Break",
+   "label": "Sales Order Delivery"
+  },
+  {
+   "description": "Items in this group are services: they count as delivered once all goods of the Sales Order are delivered.",
+   "fieldname": "service_item_group",
+   "fieldtype": "Link",
+   "label": "Service Item Group",
+   "link_filters": "[[\"Item Group\",\"is_group\",\"=\",0]]",
+   "options": "Item Group"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-03-02 11:21:17.125830",
+ "modified": "2026-12-14 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Agrawa",
  "name": "Agrawa Settings",
