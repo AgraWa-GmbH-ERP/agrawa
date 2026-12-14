@@ -66,6 +66,28 @@ def get_linked_lines(doc) -> dict:
 	return lines
 
 
+def adjust_orders_on_submit(doc, method=None):
+	"""Purchase Receipt / Delivery Note submitted: order lines follow the total received / delivered qty.
+
+	Runs after ERPNext's on_submit, so the order line total already includes this document.
+	Returns and documents marked "Partial delivery – rest follows" leave the order as it is.
+	"""
+	if doc.is_return or doc.get("custom_partial_delivery"):
+		return
+
+	source = SOURCES[doc.doctype]
+	line_doctype = f"{source.order_doctype} Item"
+	for order_name, lines in get_linked_lines(doc).items():
+		for line_name in lines:
+			line = frappe.get_doc(line_doctype, line_name)
+			precision = line.precision("qty")
+			total = flt(line.get(source.total_field), precision)
+			if total <= 0 or total == flt(line.qty, precision):
+				continue
+
+			set_order_line_qty(source.order_doctype, order_name, line_name, total, doc)
+
+
 def set_order_line_qty(order_doctype, order_name, line_name, new_qty, source_doc, restore=False) -> bool:
 	"""Set one order line to new_qty the way "Update Items" does.
 

@@ -53,8 +53,15 @@ doc_events = {
         "on_submit": "agrawa.overrides.service_items.update_service_lines_on_submit"
     },
     "Delivery Note": {
-        "on_submit": "agrawa.overrides.service_items.update_service_lines_after_delivery",
+        # The order qty follows the delivery first (#198), then the service lines follow the goods (#197).
+        "on_submit": [
+            "agrawa.overrides.order_qty_deviation.adjust_orders_on_submit",
+            "agrawa.overrides.service_items.update_service_lines_after_delivery"
+        ],
         "on_cancel": "agrawa.overrides.service_items.update_service_lines_after_delivery"
+    },
+    "Purchase Receipt": {
+        "on_submit": "agrawa.overrides.order_qty_deviation.adjust_orders_on_submit"
     }
 }
 
