@@ -199,10 +199,27 @@ def validate_and_delete_children(parent, data, ordered_item=None) -> bool:
 
 @frappe.whitelist()
 def update_child_qty_rate(parent_doctype, trans_items, parent_doctype_name, child_docname="items"):
+	"""The "Update Items" API. It always checks the user's permissions on the order."""
+	return _update_child_qty_rate(parent_doctype, trans_items, parent_doctype_name, child_docname)
+
+
+def _update_child_qty_rate(
+	parent_doctype, trans_items, parent_doctype_name, child_docname="items", ignore_permissions=False
+):
+	"""Update the items of a submitted order the way "Update Items" does.
+
+	ignore_permissions skips the write/create permission and workflow checks on the order. Only
+	server code may set it, for a change that follows from another document, e.g. the order
+	quantity following a Purchase Receipt or Delivery Note (#198). It is meant for changing existing
+	rows, not for adding or removing rows.
+	"""
 	from erpnext.buying.doctype.supplier_quotation.supplier_quotation import get_purchased_items
 	from erpnext.selling.doctype.quotation.quotation import get_ordered_items
 
 	def check_doc_permissions(doc, perm_type="create"):
+		if ignore_permissions:
+			return
+
 		try:
 			doc.check_permission(perm_type)
 		except frappe.PermissionError:
@@ -216,6 +233,9 @@ def update_child_qty_rate(parent_doctype, trans_items, parent_doctype_name, chil
 			)
 
 	def validate_workflow_conditions(doc):
+		if ignore_permissions:
+			return
+
 		workflow = get_workflow_name(doc.doctype)
 		if not workflow:
 			return
@@ -343,6 +363,7 @@ def update_child_qty_rate(parent_doctype, trans_items, parent_doctype_name, chil
 	any_conversion_factor_changed = False
 
 	parent = frappe.get_doc(parent_doctype, parent_doctype_name)
+	parent.flags.ignore_permissions = ignore_permissions
 
 	check_doc_permissions(parent, "write")
 
