@@ -31,7 +31,9 @@ doctype_js = {
         "public/js/bio_faktii_common.js"
     ],
     # "Sales Order": "public/js/sales_order.js",
-    "Print Format": "public/js/custom_print_format.js"
+    "Print Format": "public/js/custom_print_format.js",
+    "Purchase Receipt": "public/js/order_qty_deviation.js",
+    "Delivery Note": "public/js/order_qty_deviation.js"
 
 }
 

@@ -115,7 +115,7 @@ def adjust_orders_on_submit(doc, method=None):
 	"""Purchase Receipt / Delivery Note submitted: order lines follow the total received / delivered qty.
 
 	Runs after ERPNext's on_submit, so the order line total already includes this document.
-	Returns and documents marked "Partial delivery – rest follows" leave the order as it is.
+	Returns and documents marked "Partial delivery - rest follows" leave the order as it is.
 	"""
 	if doc.is_return or doc.get("custom_partial_delivery"):
 		return
@@ -137,7 +137,7 @@ def restore_orders_on_cancel(doc, method=None):
 	"""Purchase Receipt / Delivery Note cancelled: adjusted order lines get their original qty back.
 
 	Any non-return document linked to an adjusted line restores it, also one marked
-	"Partial delivery – rest follows" (#198, log #3). A later submit adjusts the line again.
+	"Partial delivery - rest follows" (#198, log #3). A later submit adjusts the line again.
 	"""
 	if doc.is_return:
 		return
@@ -175,7 +175,9 @@ def set_order_line_qty(order_doctype, order_name, line_name, new_qty, source_doc
 
 	try:
 		if not restore and not line.custom_original_qty:
-			frappe.db.set_value(line_doctype, line_name, "custom_original_qty", line.qty, update_modified=False)
+			frappe.db.set_value(
+				line_doctype, line_name, "custom_original_qty", line.qty, update_modified=False
+			)
 
 		order = frappe.get_doc(order_doctype, order_name)
 		trans_items = build_trans_items(order, line_name, new_qty)
