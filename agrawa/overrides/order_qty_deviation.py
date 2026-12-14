@@ -88,6 +88,31 @@ def adjust_orders_on_submit(doc, method=None):
 			set_order_line_qty(source.order_doctype, order_name, line_name, total, doc)
 
 
+def restore_orders_on_cancel(doc, method=None):
+	"""Purchase Receipt / Delivery Note cancelled: adjusted order lines get their original qty back.
+
+	Any non-return document linked to an adjusted line restores it, also one marked
+	"Partial delivery – rest follows" (#198, log #3). A later submit adjusts the line again.
+	"""
+	if doc.is_return:
+		return
+
+	source = SOURCES[doc.doctype]
+	line_doctype = f"{source.order_doctype} Item"
+	for order_name, lines in get_linked_lines(doc).items():
+		for line_name in lines:
+			line = frappe.get_doc(line_doctype, line_name)
+			original_qty = flt(line.custom_original_qty)
+			if not original_qty:
+				continue
+
+			if original_qty == flt(line.qty, line.precision("qty")):
+				line.db_set("custom_original_qty", 0, update_modified=False)
+				continue
+
+			set_order_line_qty(source.order_doctype, order_name, line_name, original_qty, doc, restore=True)
+
+
 def set_order_line_qty(order_doctype, order_name, line_name, new_qty, source_doc, restore=False) -> bool:
 	"""Set one order line to new_qty the way "Update Items" does.
 

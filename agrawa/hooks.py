@@ -58,10 +58,14 @@ doc_events = {
             "agrawa.overrides.order_qty_deviation.adjust_orders_on_submit",
             "agrawa.overrides.service_items.update_service_lines_after_delivery"
         ],
-        "on_cancel": "agrawa.overrides.service_items.update_service_lines_after_delivery"
+        "on_cancel": [
+            "agrawa.overrides.order_qty_deviation.restore_orders_on_cancel",
+            "agrawa.overrides.service_items.update_service_lines_after_delivery"
+        ]
     },
     "Purchase Receipt": {
-        "on_submit": "agrawa.overrides.order_qty_deviation.adjust_orders_on_submit"
+        "on_submit": "agrawa.overrides.order_qty_deviation.adjust_orders_on_submit",
+        "on_cancel": "agrawa.overrides.order_qty_deviation.restore_orders_on_cancel"
     }
 }
 
