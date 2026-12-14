@@ -21,8 +21,9 @@ agrawa.stock_utils = {
 					return;
 				}
 
+				const tolerance_decimals = Number.isInteger(tolerance) ? 0 : 2;
 				const message = __("Deviation above {0} %: {1}. Book anyway?", [
-					format_number(tolerance),
+					format_number(tolerance, null, tolerance_decimals),
 					lines.map((line) => agrawa.stock_utils.deviation_text(frm, line)).join("; "),
 				]);
 
