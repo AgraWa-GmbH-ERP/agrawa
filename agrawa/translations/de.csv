@@ -83,7 +83,7 @@ Service Item Group must be an item group without subgroups.,Die Artikelgruppe Di
 Invalid Service Item Group,Ungültige Artikelgruppe Dienstleistung,
 Quantity deviation tolerance (%),Toleranz Mengenabweichung (%),
 A Purchase Receipt / Delivery Note that changes the order quantity by more than this asks for confirmation before submit.,"Ein Eingangsbeleg / Lieferschein, der die Auftragsmenge um mehr als diesen Wert ändert, fragt vor dem Buchen nach einer Bestätigung.",
-Partial delivery – rest follows,Teillieferung – Rest folgt,
+Partial delivery,Teillieferung,
 Order stays open for the rest; its quantity is not adjusted.,Der Auftrag bleibt für den Rest offen; seine Menge wird nicht angepasst.,
 Original Qty,Ursprüngliche Menge,
 Ordered quantity before it was adjusted to the received / delivered quantity.,"Bestellte Menge, bevor sie an die erhaltene / gelieferte Menge angepasst wurde.",
