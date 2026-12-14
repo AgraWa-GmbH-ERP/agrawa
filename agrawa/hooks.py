@@ -31,7 +31,9 @@ doctype_js = {
         "public/js/bio_faktii_common.js"
     ],
     # "Sales Order": "public/js/sales_order.js",
-    "Print Format": "public/js/custom_print_format.js"
+    "Print Format": "public/js/custom_print_format.js",
+    "Purchase Receipt": "public/js/purchase_receipt.js",
+    "Delivery Note": "public/js/delivery_note.js"
 
 }
 
@@ -53,8 +55,19 @@ doc_events = {
         "on_submit": "agrawa.overrides.service_items.update_service_lines_on_submit"
     },
     "Delivery Note": {
-        "on_submit": "agrawa.overrides.service_items.update_service_lines_after_delivery",
-        "on_cancel": "agrawa.overrides.service_items.update_service_lines_after_delivery"
+        # The order qty follows the delivery first (#198), then the service lines follow the goods (#197).
+        "on_submit": [
+            "agrawa.overrides.order_qty_deviation.adjust_orders_on_submit",
+            "agrawa.overrides.service_items.update_service_lines_after_delivery"
+        ],
+        "on_cancel": [
+            "agrawa.overrides.order_qty_deviation.restore_orders_on_cancel",
+            "agrawa.overrides.service_items.update_service_lines_after_delivery"
+        ]
+    },
+    "Purchase Receipt": {
+        "on_submit": "agrawa.overrides.order_qty_deviation.adjust_orders_on_submit",
+        "on_cancel": "agrawa.overrides.order_qty_deviation.restore_orders_on_cancel"
     }
 }
 

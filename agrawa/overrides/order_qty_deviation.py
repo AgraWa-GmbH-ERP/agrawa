@@ -1,0 +1,254 @@
+"""Orders follow the quantity that was really received or delivered (#198).
+
+A Purchase Receipt / Delivery Note sets each linked order line to the total received / delivered
+quantity; cancelling one restores the original order quantity. The change goes through the
+"Update Items" logic, so amounts, taxes, percentages and status are recalculated the standard way.
+"""
+
+import json
+
+import frappe
+from frappe import _
+from frappe.utils import flt, strip_html
+
+from agrawa.overrides.accounts_controller import _update_child_qty_rate
+from agrawa.overrides.service_items import get_service_item_codes
+
+DEFAULT_TOLERANCE = 20
+SAVEPOINT = "agrawa_order_qty"
+
+# Per source document: the order it updates, the links on its rows, the row qty it adds to the
+# order line, and the order line field that holds the total over all source documents.
+SOURCES = {
+	"Purchase Receipt": frappe._dict(
+		order_doctype="Purchase Order",
+		order_field="purchase_order",
+		line_field="purchase_order_item",
+		qty_field="received_qty",
+		total_field="received_qty",
+	),
+	"Delivery Note": frappe._dict(
+		order_doctype="Sales Order",
+		order_field="against_sales_order",
+		line_field="so_detail",
+		qty_field="qty",
+		total_field="delivered_qty",
+	),
+}
+
+DATE_FIELDS = {"Purchase Order": "schedule_date", "Sales Order": "delivery_date"}
+
+
+def get_tolerance() -> float:
+	"""Quantity deviation tolerance (%) from Stock Settings, 20 if not set."""
+	value = frappe.db.get_single_value("Stock Settings", "custom_qty_deviation_tolerance")
+	return DEFAULT_TOLERANCE if value is None else flt(value)
+
+
+def get_linked_lines(doc) -> dict:
+	"""Goods rows of a source document that are linked to an order line.
+
+	Returns {order name: {order line name: qty of this document}}. Service lines (#197) are
+	left out: their delivered qty follows the goods.
+	"""
+	source = SOURCES[doc.doctype]
+	service_items = get_service_item_codes({row.item_code for row in doc.items})
+
+	lines = {}
+	for row in doc.items:
+		order_name, line_name = row.get(source.order_field), row.get(source.line_field)
+		if not order_name or not line_name or row.item_code in service_items:
+			continue
+
+		order_lines = lines.setdefault(order_name, {})
+		order_lines[line_name] = order_lines.get(line_name, 0) + flt(row.get(source.qty_field))
+
+	return lines
+
+
+@frappe.whitelist(methods=["GET"])
+def get_qty_deviations(doctype: str, name: str) -> dict:
+	"""Lines of a draft Purchase Receipt / Delivery Note that deviate from the ordered qty by more
+	than the tolerance, for the confirmation before submit.
+
+	The total is what the order line would hold after submit: received / delivered so far plus
+	this document. It is compared with the original order qty. Exactly the tolerance is accepted.
+	"""
+	if doctype not in SOURCES:
+		frappe.throw(_("Quantity deviation check is not available for {0}").format(_(doctype)))
+
+	doc = frappe.get_doc(doctype, name)
+	doc.check_permission("read")
+	tolerance = get_tolerance()
+	result = {"tolerance": tolerance, "lines": []}
+	if doc.docstatus != 0 or doc.is_return or doc.get("custom_partial_delivery"):
+		return result
+
+	source = SOURCES[doctype]
+	fields = ["idx", "item_code", "item_name", "uom", "qty", "custom_original_qty", source.total_field]
+	for lines in get_linked_lines(doc).values():
+		for line_name, doc_qty in lines.items():
+			line = frappe.db.get_value(f"{source.order_doctype} Item", line_name, fields, as_dict=True)
+			ordered = flt(line.custom_original_qty) or flt(line.qty)
+			total = flt(line.get(source.total_field)) + doc_qty
+			if not ordered:
+				continue
+
+			deviation = flt((total - ordered) / ordered * 100, 6)
+			if abs(deviation) > tolerance:
+				result["lines"].append(
+					{
+						"idx": line.idx,
+						"item_code": line.item_code,
+						"item_name": line.item_name,
+						"uom": line.uom,
+						"ordered": ordered,
+						"total": total,
+						"deviation": deviation,
+					}
+				)
+
+	return result
+
+
+def adjust_orders_on_submit(doc, method=None):
+	"""Purchase Receipt / Delivery Note submitted: order lines follow the total received / delivered qty.
+
+	Runs after ERPNext's on_submit, so the order line total already includes this document.
+	Returns and documents marked "Partial delivery" leave the order as it is.
+	"""
+	if doc.is_return or doc.get("custom_partial_delivery"):
+		return
+
+	source = SOURCES[doc.doctype]
+	line_doctype = f"{source.order_doctype} Item"
+	for order_name, lines in get_linked_lines(doc).items():
+		for line_name in lines:
+			line = frappe.get_doc(line_doctype, line_name)
+			precision = line.precision("qty")
+			total = flt(line.get(source.total_field), precision)
+			if total <= 0 or total == flt(line.qty, precision):
+				continue
+
+			set_order_line_qty(source.order_doctype, order_name, line_name, total, doc)
+
+
+def restore_orders_on_cancel(doc, method=None):
+	"""Purchase Receipt / Delivery Note cancelled: adjusted order lines get their original qty back.
+
+	Any non-return document linked to an adjusted line restores it, also one marked
+	"Partial delivery" (#198, log #3). A later submit adjusts the line again.
+	"""
+	if doc.is_return:
+		return
+
+	source = SOURCES[doc.doctype]
+	line_doctype = f"{source.order_doctype} Item"
+	for order_name, lines in get_linked_lines(doc).items():
+		for line_name in lines:
+			line = frappe.get_doc(line_doctype, line_name)
+			original_qty = flt(line.custom_original_qty)
+			if not original_qty:
+				continue
+
+			if original_qty == flt(line.qty, line.precision("qty")):
+				line.db_set("custom_original_qty", 0, update_modified=False)
+				continue
+
+			set_order_line_qty(source.order_doctype, order_name, line_name, original_qty, doc, restore=True)
+
+
+def set_order_line_qty(order_doctype, order_name, line_name, new_qty, source_doc, restore=False) -> bool:
+	"""Set one order line to new_qty the way "Update Items" does.
+
+	Adjust (restore=False): the line's qty before the first change is kept in custom_original_qty.
+	Restore (restore=True): custom_original_qty is cleared afterwards.
+	If ERPNext refuses the change, nothing is changed, the user gets a message and an Error Log
+	is written; the caller's submit / cancel goes on. Returns True if the line was changed.
+	"""
+	line_doctype = f"{order_doctype} Item"
+	line = frappe.db.get_value(
+		line_doctype, line_name, ["idx", "item_code", "qty", "uom", "custom_original_qty"], as_dict=True
+	)
+	message_count = len(frappe.local.message_log)
+	frappe.db.savepoint(SAVEPOINT)
+
+	try:
+		if not restore and not line.custom_original_qty:
+			frappe.db.set_value(
+				line_doctype, line_name, "custom_original_qty", line.qty, update_modified=False
+			)
+
+		order = frappe.get_doc(order_doctype, order_name)
+		trans_items = build_trans_items(order, line_name, new_qty)
+		_update_child_qty_rate(order_doctype, json.dumps(trans_items), order_name, ignore_permissions=True)
+
+		if restore:
+			frappe.db.set_value(line_doctype, line_name, "custom_original_qty", 0, update_modified=False)
+	except frappe.ValidationError as error:
+		frappe.db.rollback(save_point=SAVEPOINT)
+		del frappe.local.message_log[message_count:]
+		report_refusal(order_doctype, order_name, line, error)
+		return False
+
+	add_order_comment(order_doctype, order_name, line, new_qty, source_doc, restore)
+	return True
+
+
+def build_trans_items(order, line_name, new_qty) -> list[dict]:
+	"""Input for "Update Items": every line of the order unchanged, except the qty of line_name.
+
+	All lines must be passed: "Update Items" deletes the lines that are missing.
+	"""
+	date_field = DATE_FIELDS[order.doctype]
+	return [
+		{
+			"docname": row.name,
+			"item_code": row.item_code,
+			"qty": new_qty if row.name == line_name else row.qty,
+			"rate": row.rate,
+			"uom": row.uom,
+			"conversion_factor": row.conversion_factor,
+			date_field: str(row.get(date_field)) if row.get(date_field) else None,
+		}
+		for row in order.items
+	]
+
+
+def report_refusal(order_doctype, order_name, line, error):
+	reason = strip_html(str(error))
+	frappe.log_error(
+		title="Order qty adjustment failed",
+		message=f"{order_doctype} {order_name} line {line.idx}: {reason}\n\n{frappe.get_traceback()}",
+		reference_doctype=order_doctype,
+		reference_name=order_name,
+	)
+	frappe.msgprint(
+		_("Order {0} line {1} could not be adjusted: {2}").format(order_name, line.idx, reason),
+		indicator="orange",
+	)
+
+
+def add_order_comment(order_doctype, order_name, line, new_qty, source_doc, restore):
+	old_qty, new_qty = format_qty(line.qty), format_qty(new_qty)
+	if restore:
+		text = _("Line {0} ({1}): qty restored from {2} to {3} {4} because {5} {6} was cancelled")
+	else:
+		text = _("Line {0} ({1}): qty changed from {2} to {3} {4} by {5} {6}")
+
+	content = text.format(
+		line.idx, line.item_code, old_qty, new_qty, line.uom, _(source_doc.doctype), source_doc.name
+	)
+	frappe.get_doc(
+		{
+			"doctype": "Comment",
+			"comment_type": "Info",
+			"reference_doctype": order_doctype,
+			"reference_name": order_name,
+			"content": content,
+		}
+	).insert(ignore_permissions=True)
+
+
+def format_qty(qty) -> str:
+	return frappe.format_value(qty, {"fieldtype": "Float"})
