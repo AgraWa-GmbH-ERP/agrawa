@@ -17,7 +17,13 @@ frappe.ui.form.on('Sales Order Item', {
     item_code: function(frm, cdt, cdn) {
         let row = locals[cdt][cdn];
         if (row.item_code) {
-            frappe.db.get_doc('Item', row.item_code).then(doc => {
+            Promise.all([
+                frappe.db.get_doc('Item', row.item_code),
+                agrawa.sales_utils.get_service_item_group(),
+            ]).then(([doc, service_item_group]) => {
+                // Service items are never ordered from a supplier (#197)
+                if (service_item_group && doc.item_group === service_item_group) return;
+
                 if (doc.supplier_items && doc.supplier_items.length > 0) {
                     let first_supplier = doc.supplier_items[0].supplier;
                     frappe.model.set_value(cdt, cdn, 'supplier', first_supplier);
@@ -32,6 +38,13 @@ frappe.ui.form.on('Sales Order Item', {
         agrawa.sales_utils.show_qualification_dialog(frm, cdn, row.item_code, frm.doc.customer);
     }
 });
+
+agrawa.sales_utils.get_service_item_group = function() {
+    return frappe.call({
+        method: 'agrawa.overrides.service_items.get_service_item_group',
+        type: 'GET',
+    }).then(r => r.message);
+};
 
 agrawa.sales_utils.split_items_by_customer = function(frm) {
 

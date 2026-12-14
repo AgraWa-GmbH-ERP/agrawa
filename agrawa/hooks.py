@@ -39,13 +39,22 @@ doc_events = {
     "Sales Invoice": {
         "on_submit": [
             "agrawa.overrides.custom_sales_invoice.update_purchase_invoice_status_on_billing",
-            "agrawa.overrides.custom_sales_invoice.auto_add_sales_invoice_to_collective_order"
+            "agrawa.overrides.custom_sales_invoice.auto_add_sales_invoice_to_collective_order",
+            "agrawa.overrides.service_items.update_service_lines_after_delivery"
         ],
-        "on_cancel": "agrawa.overrides.custom_sales_invoice.unset_sales_invoice_on_sales_order_item_allocation",
+        "on_cancel": [
+            "agrawa.overrides.custom_sales_invoice.unset_sales_invoice_on_sales_order_item_allocation",
+            "agrawa.overrides.service_items.update_service_lines_after_delivery"
+        ],
         "on_trash": "agrawa.overrides.custom_sales_invoice.unset_sales_invoice_on_sales_order_item_allocation"
     },
     "Sales Order": {
-        "before_save": "agrawa.overrides.custom_sales_order.set_dropshipping_data"
+        "before_save": "agrawa.overrides.custom_sales_order.set_dropshipping_data",
+        "on_submit": "agrawa.overrides.service_items.update_service_lines_on_submit"
+    },
+    "Delivery Note": {
+        "on_submit": "agrawa.overrides.service_items.update_service_lines_after_delivery",
+        "on_cancel": "agrawa.overrides.service_items.update_service_lines_after_delivery"
     }
 }
 
