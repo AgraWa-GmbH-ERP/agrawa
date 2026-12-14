@@ -67,3 +67,25 @@ def set_delivery_percent(sales_order):
 	sales_order.db_set(
 		{"per_delivered": per_delivered, "delivery_status": delivery_status}, update_modified=False
 	)
+
+
+def update_service_lines_after_delivery(doc, method=None):
+	"""Delivery Note, or Sales Invoice with Update Stock, submitted or cancelled (#197)."""
+	if doc.doctype == "Sales Invoice":
+		if not doc.update_stock:
+			return
+		sales_orders = {row.sales_order for row in doc.items if row.sales_order}
+	else:
+		sales_orders = {row.against_sales_order for row in doc.items if row.against_sales_order}
+
+	for name in sales_orders:
+		sales_order = frappe.get_doc("Sales Order", name)
+		if update_service_lines(sales_order):
+			sales_order.set_status(update=True)
+			sales_order.notify_update()
+
+
+def update_service_lines_on_submit(doc, method=None):
+	"""Sales Order submitted: an order with only service lines is delivered at once (#197)."""
+	if update_service_lines(doc):
+		doc.set_status(update=True)
