@@ -2,8 +2,12 @@ import frappe
 from frappe.utils import flt
 
 
-def get_service_item_group():
-	"""Return the item group of service items from Agrawa Settings, or None if not set."""
+@frappe.whitelist(methods=["GET"])
+def get_service_item_group() -> str | None:
+	"""Return the item group of service items from Agrawa Settings, or None if not set.
+
+	Whitelisted because sales users cannot read Agrawa Settings (System Manager only).
+	"""
 	return frappe.db.get_single_value("Agrawa Settings", "service_item_group") or None
 
 
