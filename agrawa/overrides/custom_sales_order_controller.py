@@ -2,6 +2,8 @@ import frappe
 from erpnext.selling.doctype.sales_order.sales_order import SalesOrder
 import erpnext.controllers.taxes_and_totals
 
+from agrawa.overrides.service_items import update_service_lines
+
 
 class CustomSalesOrder(SalesOrder):
     """
@@ -30,3 +32,8 @@ class CustomSalesOrder(SalesOrder):
         finally:
             # Always restore the original class
             erpnext.controllers.taxes_and_totals.calculate_taxes_and_totals = original_class
+
+    def update_delivery_status(self):
+        """Drop-ship and Update Items path: let service lines follow the goods (#197)."""
+        super().update_delivery_status()
+        update_service_lines(self)
