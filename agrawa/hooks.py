@@ -32,8 +32,8 @@ doctype_js = {
     ],
     # "Sales Order": "public/js/sales_order.js",
     "Print Format": "public/js/custom_print_format.js",
-    "Purchase Receipt": "public/js/order_qty_deviation.js",
-    "Delivery Note": "public/js/order_qty_deviation.js"
+    "Purchase Receipt": "public/js/purchase_receipt.js",
+    "Delivery Note": "public/js/delivery_note.js"
 
 }
 
