@@ -9,7 +9,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import flt, strip_html
+from frappe.utils import cint, flt, strip_html
 
 from agrawa.overrides.accounts_controller import _update_child_qty_rate
 from agrawa.overrides.service_items import get_service_item_codes
@@ -256,12 +256,16 @@ def add_order_comment(order_doctype, order_name, line, new_qty, source_doc, rest
 	content = text.format(
 		line.idx, line.item_code, old_qty, new_qty, line.uom, _(source_doc.doctype), source_doc.name
 	)
+	add_info_comment(order_doctype, order_name, content)
+
+
+def add_info_comment(doctype, name, content):
 	frappe.get_doc(
 		{
 			"doctype": "Comment",
 			"comment_type": "Info",
-			"reference_doctype": order_doctype,
-			"reference_name": order_name,
+			"reference_doctype": doctype,
+			"reference_name": name,
 			"content": content,
 		}
 	).insert(ignore_permissions=True)
@@ -299,10 +303,52 @@ def get_drop_ship_delivery(name: str) -> dict:
 	return {"tolerance": get_tolerance(), "lines": lines}
 
 
-def get_deliverable_purchase_order(name: str):
-	"""The Purchase Order, if the user may mark it delivered and it has drop-ship lines."""
+@frappe.whitelist(methods=["POST"])
+def mark_drop_ship_delivered(name: str, lines: str, partial: int = 0):
+	"""Book the actual delivered qty of the drop-ship lines from the "Delivered" dialog (#199).
+
+	lines: JSON [{"po_item": Purchase Order Item name, "qty": delivered qty}].
+	Partial delivery: the qty is added to the recorded qty; quantities and status stay.
+	"""
+	po = get_deliverable_purchase_order(name, for_update=True)
+	partial = cint(partial)
+	delivery = parse_delivery_lines(po, lines, partial)
+	if not partial:
+		frappe.throw(_("Final delivery is not available yet"))
+
+	record_partial_delivery(po, delivery)
+
+
+def record_partial_delivery(po, delivery):
+	"""Add the delivered qty to each line's recorded qty, then update the Sales Orders' delivery status.
+
+	Purchase Order and Sales Order quantities and the Purchase Order status do not change.
+	"""
+	for row, qty in delivery:
+		if not qty:
+			continue
+
+		total = flt(row.custom_delivered_qty) + qty
+		row.db_set("custom_delivered_qty", total, update_modified=False)
+		add_info_comment(
+			po.doctype,
+			po.name,
+			_("Partial delivery recorded: line {0} ({1}) {2} {3}, total delivered {4} {3}").format(
+				row.idx, row.item_code, format_qty(qty), row.uom, format_qty(total)
+			),
+		)
+
+	po.update_delivered_qty_in_sales_order()
+	po.notify_update()
+
+
+def get_deliverable_purchase_order(name: str, for_update=False):
+	"""The Purchase Order, if the user may mark it delivered and it has drop-ship lines.
+
+	for_update locks the Purchase Order row until the end of the request.
+	"""
 	frappe.has_permission("Purchase Order", "submit", name, throw=True)
-	po = frappe.get_doc("Purchase Order", name)
+	po = frappe.get_doc("Purchase Order", name, for_update=for_update)
 	if po.docstatus != 1 or po.status in NOT_DELIVERABLE_STATUSES:
 		frappe.throw(
 			_("Purchase Order {0} cannot be marked as delivered in status {1}").format(po.name, _(po.status))
