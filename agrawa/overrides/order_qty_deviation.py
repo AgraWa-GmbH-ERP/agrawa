@@ -304,6 +304,61 @@ def get_drop_ship_delivery(name: str) -> dict:
 	return {"tolerance": get_tolerance(), "lines": lines}
 
 
+@frappe.whitelist(methods=["GET"])
+def preview_drop_ship_delivery(name: str, lines: str, partial: int = 0) -> dict:
+	"""What the "Delivered" dialog must confirm before mark_drop_ship_delivered (#199). Writes nothing.
+
+	deviations: lines whose total delivered qty deviates from the original qty by more than the
+	tolerance (exactly the tolerance is accepted), in the format of get_qty_deviations.
+	invoiced: fully invoiced Sales Order lines whose qty would change, with direction "more" / "less".
+	A partial delivery changes no quantities and needs no confirmation (A1).
+	"""
+	po = get_deliverable_purchase_order(name)
+	partial = cint(partial)
+	delivery = parse_delivery_lines(po, lines, partial)
+	tolerance = get_tolerance()
+	result = {"tolerance": tolerance, "deviations": [], "invoiced": []}
+	if partial:
+		return result
+
+	for row, qty in delivery:
+		total = get_total_delivered(row, qty)
+		ordered = flt(row.custom_original_qty) or flt(row.qty)
+		deviation = flt((total - ordered) / ordered * 100, 6)
+		if abs(deviation) > tolerance:
+			result["deviations"].append(
+				{
+					"idx": row.idx,
+					"item_code": row.item_code,
+					"item_name": row.item_name,
+					"uom": row.uom,
+					"ordered": ordered,
+					"total": total,
+					"deviation": deviation,
+				}
+			)
+
+		so_line = get_sales_order_line(row)
+		if not so_line or not is_fully_invoiced(so_line):
+			continue
+
+		target_qty = get_so_target_qty(so_line, row.name, total)
+		if target_qty != flt(so_line.qty, so_line.qty_precision):
+			result["invoiced"].append(
+				{
+					"sales_order": so_line.parent,
+					"so_idx": so_line.idx,
+					"item_code": so_line.item_code,
+					"uom": so_line.uom,
+					"so_qty": flt(so_line.qty),
+					"new_so_qty": target_qty,
+					"direction": "more" if target_qty > so_line.qty else "less",
+				}
+			)
+
+	return result
+
+
 @frappe.whitelist(methods=["POST"])
 def mark_drop_ship_delivered(name: str, lines: str, partial: int = 0):
 	"""Book the actual delivered qty of the drop-ship lines from the "Delivered" dialog (#199).
@@ -368,7 +423,7 @@ def record_final_delivery(po, delivery):
 
 def book_final_line(po, row, qty):
 	"""Purchase Order line qty = total delivered; its Sales Order line = sum of its drop-ship lines."""
-	total = flt(flt(row.custom_delivered_qty) + qty, row.precision("qty"))
+	total = get_total_delivered(row, qty)
 	if total != flt(row.qty, row.precision("qty")):
 		change_order_line("Purchase Order", po.name, row.name, row.idx, total, po)
 
@@ -393,6 +448,11 @@ def book_final_line(po, row, qty):
 		return
 
 	change_order_line("Sales Order", so_line.parent, so_line.name, so_line.idx, target_qty, po)
+
+
+def get_total_delivered(row, qty) -> float:
+	"""Qty recorded by partial deliveries plus the qty entered now."""
+	return flt(flt(row.custom_delivered_qty) + qty, row.precision("qty"))
 
 
 def change_order_line(order_doctype, order_name, line_name, idx, new_qty, po):
