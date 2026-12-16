@@ -38,6 +38,9 @@ SOURCES = {
 
 DATE_FIELDS = {"Purchase Order": "schedule_date", "Sales Order": "delivery_date"}
 
+# Purchase Order statuses in which the drop-ship "Delivered" dialog is refused (#199).
+NOT_DELIVERABLE_STATUSES = ("Delivered", "Closed", "On Hold")
+
 
 def get_tolerance() -> float:
 	"""Quantity deviation tolerance (%) from Stock Settings, 20 if not set."""
@@ -266,6 +269,84 @@ def add_order_comment(order_doctype, order_name, line, new_qty, source_doc, rest
 
 def format_qty(qty) -> str:
 	return frappe.format_value(qty, {"fieldtype": "Float"})
+
+
+@frappe.whitelist(methods=["GET"])
+def get_drop_ship_delivery(name: str) -> dict:
+	"""Drop-ship lines of a Purchase Order for the "Delivered" dialog (#199).
+
+	Per line: ordered qty, original qty (before any #198 / #199 change, for the tolerance), qty
+	recorded by partial deliveries so far, and the prefill (the rest, not below 0).
+	"""
+	po = get_deliverable_purchase_order(name)
+	lines = []
+	for row in get_drop_ship_lines(po):
+		delivered_qty = flt(row.custom_delivered_qty)
+		lines.append(
+			{
+				"po_item": row.name,
+				"idx": row.idx,
+				"item_code": row.item_code,
+				"item_name": row.item_name,
+				"uom": row.uom,
+				"qty": flt(row.qty),
+				"original_qty": flt(row.custom_original_qty) or flt(row.qty),
+				"delivered_qty": delivered_qty,
+				"prefill": max(flt(row.qty, row.precision("qty")) - delivered_qty, 0),
+			}
+		)
+
+	return {"tolerance": get_tolerance(), "lines": lines}
+
+
+def get_deliverable_purchase_order(name: str):
+	"""The Purchase Order, if the user may mark it delivered and it has drop-ship lines."""
+	frappe.has_permission("Purchase Order", "submit", name, throw=True)
+	po = frappe.get_doc("Purchase Order", name)
+	if po.docstatus != 1 or po.status in NOT_DELIVERABLE_STATUSES:
+		frappe.throw(
+			_("Purchase Order {0} cannot be marked as delivered in status {1}").format(po.name, _(po.status))
+		)
+
+	if not get_drop_ship_lines(po):
+		frappe.throw(_("Purchase Order {0} has no drop-ship lines").format(po.name))
+
+	return po
+
+
+def get_drop_ship_lines(po) -> list:
+	return [row for row in po.items if row.delivered_by_supplier]
+
+
+def parse_delivery_lines(po, lines, partial) -> list[tuple]:
+	"""Check the dialog input and return [(Purchase Order Item row, delivered qty)].
+
+	Final delivery: every drop-ship line once, each qty > 0. Partial delivery: any drop-ship lines,
+	each qty >= 0, at least one qty > 0.
+	"""
+	rows = {row.name: row for row in get_drop_ship_lines(po)}
+	result = []
+	for position, line in enumerate(frappe.parse_json(lines) or [], start=1):
+		row = rows.get(line.get("po_item"))
+		if not row or any(row is seen for seen, _qty in result):
+			frappe.throw(_("Row {0} is not a drop-ship line of this Purchase Order").format(position))
+
+		qty = flt(line.get("qty"), row.precision("qty"))
+		if qty < 0:
+			frappe.throw(_("Row {0}: the delivered quantity cannot be negative").format(row.idx))
+
+		if not partial and qty == 0:
+			frappe.throw(_("Row {0}: the delivered quantity must be greater than 0").format(row.idx))
+
+		result.append((row, qty))
+
+	if partial and not any(qty for _row, qty in result):
+		frappe.throw(_("Enter a delivered quantity for at least one row"))
+
+	if not partial and len(result) != len(rows):
+		frappe.throw(_("Enter the delivered quantity for every drop-ship row"))
+
+	return result
 
 
 def get_drop_ship_delivered_qty(sales_order) -> dict:
