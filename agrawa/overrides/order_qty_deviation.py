@@ -252,3 +252,37 @@ def add_order_comment(order_doctype, order_name, line, new_qty, source_doc, rest
 
 def format_qty(qty) -> str:
 	return frappe.format_value(qty, {"fieldtype": "Float"})
+
+
+def get_drop_ship_delivered_qty(sales_order) -> dict:
+	"""Delivered qty per drop-ship line of a Sales Order, from its submitted Purchase Order lines (#199).
+
+	A Purchase Order line counts with the qty recorded in the "Delivered" dialog
+	(custom_delivered_qty), also after Re-open. Without a recorded qty, it counts with its qty if the
+	Purchase Order is Delivered, as in ERPNext. The values are in the Purchase Order unit, as in ERPNext.
+	Returns {Sales Order Item name: delivered qty}.
+	"""
+	line_names = [row.name for row in sales_order.items if row.delivered_by_supplier]
+	if not line_names:
+		return {}
+
+	rows = frappe.db.sql(
+		"""
+		select poi.sales_order_item, sum(
+			case
+				when poi.custom_delivered_qty > 0 then poi.custom_delivered_qty
+				when po.status = 'Delivered' then poi.qty
+				else 0
+			end
+		)
+		from `tabPurchase Order Item` poi
+		join `tabPurchase Order` po on po.name = poi.parent
+		join `tabSales Order Item` soi on soi.name = poi.sales_order_item
+		where poi.sales_order_item in %(line_names)s
+			and poi.item_code = soi.item_code
+			and po.docstatus = 1
+		group by poi.sales_order_item
+		""",
+		{"line_names": line_names},
+	)
+	return {line_name: flt(qty) for line_name, qty in rows}
