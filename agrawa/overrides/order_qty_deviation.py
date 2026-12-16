@@ -158,17 +158,25 @@ def restore_orders_on_cancel(doc, method=None):
 			set_order_line_qty(source.order_doctype, order_name, line_name, original_qty, doc, restore=True)
 
 
-def set_order_line_qty(order_doctype, order_name, line_name, new_qty, source_doc, restore=False) -> bool:
+def set_order_line_qty(
+	order_doctype, order_name, line_name, new_qty, source_doc, restore=False, raise_on_refusal=False
+) -> bool:
 	"""Set one order line to new_qty the way "Update Items" does.
 
 	Adjust (restore=False): the line's qty before the first change is kept in custom_original_qty.
 	Restore (restore=True): custom_original_qty is cleared afterwards.
-	If ERPNext refuses the change, nothing is changed, the user gets a message and an Error Log
-	is written; the caller's submit / cancel goes on. Returns True if the line was changed.
+	A drop-ship Purchase Order line gets received_qty = new_qty first, as ERPNext sets it on save;
+	otherwise "Update Items" refuses a qty below the old one (#199).
+	If ERPNext refuses the change, nothing is changed. With raise_on_refusal the error is raised to
+	the caller; otherwise the user gets a message, an Error Log is written and the caller's
+	submit / cancel goes on. Returns True if the line was changed.
 	"""
 	line_doctype = f"{order_doctype} Item"
 	line = frappe.db.get_value(
-		line_doctype, line_name, ["idx", "item_code", "qty", "uom", "custom_original_qty"], as_dict=True
+		line_doctype,
+		line_name,
+		["idx", "item_code", "qty", "uom", "custom_original_qty", "delivered_by_supplier"],
+		as_dict=True,
 	)
 	message_count = len(frappe.local.message_log)
 	frappe.db.savepoint(SAVEPOINT)
@@ -179,6 +187,9 @@ def set_order_line_qty(order_doctype, order_name, line_name, new_qty, source_doc
 				line_doctype, line_name, "custom_original_qty", line.qty, update_modified=False
 			)
 
+		if order_doctype == "Purchase Order" and line.delivered_by_supplier:
+			frappe.db.set_value(line_doctype, line_name, "received_qty", new_qty, update_modified=False)
+
 		order = frappe.get_doc(order_doctype, order_name)
 		trans_items = build_trans_items(order, line_name, new_qty)
 		_update_child_qty_rate(order_doctype, json.dumps(trans_items), order_name, ignore_permissions=True)
@@ -188,6 +199,9 @@ def set_order_line_qty(order_doctype, order_name, line_name, new_qty, source_doc
 	except frappe.ValidationError as error:
 		frappe.db.rollback(save_point=SAVEPOINT)
 		del frappe.local.message_log[message_count:]
+		if raise_on_refusal:
+			raise
+
 		report_refusal(order_doctype, order_name, line, error)
 		return False
 
