@@ -222,6 +222,7 @@ def build_trans_items(order, line_name, new_qty) -> list[dict]:
 	return [
 		{
 			"docname": row.name,
+			"idx": row.idx,
 			"item_code": row.item_code,
 			"qty": new_qty if row.name == line_name else row.qty,
 			"rate": row.rate,
@@ -324,7 +325,7 @@ def preview_drop_ship_delivery(name: str, lines: str, partial: int = 0) -> dict:
 	for row, qty in delivery:
 		total = get_total_delivered(row, qty)
 		ordered = flt(row.custom_original_qty) or flt(row.qty)
-		deviation = flt((total - ordered) / ordered * 100, 6)
+		deviation = flt((total - ordered) / ordered * 100, 6) if ordered else 0
 		if abs(deviation) > tolerance:
 			result["deviations"].append(
 				{
