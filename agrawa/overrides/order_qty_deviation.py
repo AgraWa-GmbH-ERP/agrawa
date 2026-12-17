@@ -261,9 +261,10 @@ def update_spreader_fee(order_name, source_doc):
 		# Service lines count as delivered once the goods are (#197), and "Update Items" refuses a qty
 		# below the delivered qty. Their delivered qty is derived, so it is cleared here and set again
 		# by the status update of "Update Items".
+		delivered_qty = row.delivered_qty
 		row.db_set("delivered_qty", 0, update_modified=False)
 		if not set_order_line_qty("Sales Order", order_name, row.name, new_qty, source_doc):
-			row.db_set("delivered_qty", row.delivered_qty, update_modified=False)
+			row.db_set("delivered_qty", delivered_qty, update_modified=False)
 
 
 def build_trans_items(order, line_name, new_qty) -> list[dict]:
