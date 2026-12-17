@@ -204,7 +204,12 @@ def update_child_qty_rate(parent_doctype, trans_items, parent_doctype_name, chil
 
 
 def _update_child_qty_rate(
-	parent_doctype, trans_items, parent_doctype_name, child_docname="items", ignore_permissions=False
+	parent_doctype,
+	trans_items,
+	parent_doctype_name,
+	child_docname="items",
+	ignore_permissions=False,
+	allow_below_billed=False,
 ):
 	"""Update the items of a submitted order the way "Update Items" does.
 
@@ -212,6 +217,8 @@ def _update_child_qty_rate(
 	server code may set it, for a change that follows from another document, e.g. the order
 	quantity following a Purchase Receipt or Delivery Note (#198). It is meant for changing existing
 	rows, not for adding or removing rows.
+	allow_below_billed lets a row amount fall below its billed amount. Only server code may set it,
+	after the user confirmed that a credit note is needed (drop-ship delivery, #199).
 	"""
 	from erpnext.buying.doctype.supplier_quotation.supplier_quotation import get_purchased_items
 	from erpnext.selling.doctype.quotation.quotation import get_ordered_items
@@ -461,7 +468,7 @@ def _update_child_qty_rate(
 			amount_below_billed_amt = flt(child_item.billed_amt, rate_precision) > flt(
 				row_rate * flt(d.get("qty"), qty_precision), rate_precision
 			)
-			if amount_below_billed_amt and row_rate > 0.0:
+			if amount_below_billed_amt and row_rate > 0.0 and not allow_below_billed:
 				frappe.throw(
 					_(
 						"Row #{0}: Cannot set Rate if the billed amount is greater than the amount for Item {1}."

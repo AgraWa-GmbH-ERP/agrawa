@@ -1,4 +1,9 @@
 frappe.ui.form.on("Purchase Order", {
+    onload(frm) {
+        // Status > Delivered on a drop-ship order opens the "Actual delivered quantity" dialog
+        // instead of marking the order delivered at once (#199). Same button, no second one.
+        frm.cscript.delivered_by_supplier = () => agrawa.stock_utils.open_drop_ship_delivery(frm);
+    },
     refresh(frm) {
         frm.trigger("render_custom_items_summary");
     },
