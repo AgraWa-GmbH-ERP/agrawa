@@ -13,6 +13,7 @@ from frappe.utils import cint, flt, strip_html
 
 from agrawa.overrides.accounts_controller import _update_child_qty_rate
 from agrawa.overrides.service_items import get_service_item_codes
+from agrawa.overrides.spreader_fee import get_goods_tonnage, get_spreader_fee_item, get_spreader_fee_qty
 
 DEFAULT_TOLERANCE = 20
 SAVEPOINT = "agrawa_order_qty"
@@ -120,6 +121,7 @@ def adjust_orders_on_submit(doc, method=None):
 
 	Runs after ERPNext's on_submit, so the order line total already includes this document.
 	Returns and documents marked "Partial delivery" leave the order as it is.
+	A Sales Order with a changed goods line then gets its spreader fee updated (#200).
 	"""
 	if doc.is_return or doc.get("custom_partial_delivery"):
 		return
@@ -127,6 +129,7 @@ def adjust_orders_on_submit(doc, method=None):
 	source = SOURCES[doc.doctype]
 	line_doctype = f"{source.order_doctype} Item"
 	for order_name, lines in get_linked_lines(doc).items():
+		changed = False
 		for line_name in lines:
 			line = frappe.get_doc(line_doctype, line_name)
 			precision = line.precision("qty")
@@ -134,7 +137,11 @@ def adjust_orders_on_submit(doc, method=None):
 			if total <= 0 or total == flt(line.qty, precision):
 				continue
 
-			set_order_line_qty(source.order_doctype, order_name, line_name, total, doc)
+			if set_order_line_qty(source.order_doctype, order_name, line_name, total, doc):
+				changed = True
+
+		if changed and source.order_doctype == "Sales Order":
+			update_spreader_fee(order_name, doc)
 
 
 def restore_orders_on_cancel(doc, method=None):
@@ -142,6 +149,7 @@ def restore_orders_on_cancel(doc, method=None):
 
 	Any non-return document linked to an adjusted line restores it, also one marked
 	"Partial delivery" (#198, log #3). A later submit adjusts the line again.
+	The spreader fee lines of a linked Sales Order are restored too (#200).
 	"""
 	if doc.is_return:
 		return
@@ -160,6 +168,9 @@ def restore_orders_on_cancel(doc, method=None):
 				continue
 
 			set_order_line_qty(source.order_doctype, order_name, line_name, original_qty, doc, restore=True)
+
+		if source.order_doctype == "Sales Order":
+			restore_spreader_fee(order_name, doc)
 
 
 def set_order_line_qty(
@@ -225,6 +236,63 @@ def set_order_line_qty(
 
 	add_order_comment(order_doctype, order_name, line, new_qty, source_doc, restore)
 	return True
+
+
+def update_spreader_fee(order_name, source_doc):
+	"""Spreader fee lines of a Sales Order follow its goods tonnage, after a goods line changed (#200).
+
+	Goes through set_order_line_qty, so the original qty is kept and a comment is added. A refusal is
+	reported, never raised: the goods change stays (#200 log #9).
+	"""
+	spreader_fee_item = get_spreader_fee_item()
+	if not spreader_fee_item:
+		return
+
+	order = frappe.get_doc("Sales Order", order_name)
+	fee_rows = [row for row in order.items if row.item_code == spreader_fee_item]
+	if not fee_rows:
+		return
+
+	precision = fee_rows[0].precision("qty")
+	new_qty = get_spreader_fee_qty(get_goods_tonnage(order, spreader_fee_item), precision)
+	if new_qty is None:
+		return
+
+	for row in fee_rows:
+		if flt(row.qty, precision) != new_qty:
+			set_fee_line_qty(order_name, row, new_qty, source_doc)
+
+
+def restore_spreader_fee(order_name, source_doc):
+	"""Spreader fee lines get back their qty from before the first automatic change (#200, log #4)."""
+	spreader_fee_item = get_spreader_fee_item()
+	if not spreader_fee_item:
+		return
+
+	order = frappe.get_doc("Sales Order", order_name)
+	for row in order.items:
+		original_qty = flt(row.custom_original_qty)
+		if row.item_code != spreader_fee_item or not original_qty:
+			continue
+
+		if original_qty == flt(row.qty, row.precision("qty")):
+			row.db_set("custom_original_qty", 0, update_modified=False)
+			continue
+
+		set_fee_line_qty(order_name, row, original_qty, source_doc, restore=True)
+
+
+def set_fee_line_qty(order_name, row, qty, source_doc, restore=False):
+	"""set_order_line_qty for a spreader fee line.
+
+	Service lines count as delivered once the goods are (#197), and "Update Items" refuses a qty
+	below the delivered qty. Their delivered qty is derived, so it is cleared here and set again by
+	the status update of "Update Items"; on a refusal the old value is put back.
+	"""
+	delivered_qty = row.delivered_qty
+	row.db_set("delivered_qty", 0, update_modified=False)
+	if not set_order_line_qty("Sales Order", order_name, row.name, qty, source_doc, restore=restore):
+		row.db_set("delivered_qty", delivered_qty, update_modified=False)
 
 
 def build_trans_items(order, line_name, new_qty) -> list[dict]:
@@ -445,22 +513,30 @@ def record_final_delivery(po, delivery):
 	All or nothing: if "Update Items" refuses a change, everything is rolled back and the error is
 	raised, so the dialog stays open. A Sales Order line may fall below its invoiced amount, which the
 	user confirmed in the dialog (R11, log #23); a comment says a credit note is needed.
+	Then the changed Sales Orders get their spreader fee updated; a refusal there is only reported (#200).
 	"""
 	frappe.db.savepoint(DROP_SHIP_SAVEPOINT)
 	try:
+		changed_orders = set()
 		for row, qty in delivery:
-			book_final_line(po, row, qty)
+			if sales_order := book_final_line(po, row, qty):
+				changed_orders.add(sales_order)
 
 		po.reload()
 		po.update_status("Delivered")
 		po.update_delivered_qty_in_sales_order()
+		for sales_order in sorted(changed_orders):
+			update_spreader_fee(sales_order, po)
 	except Exception:
 		frappe.db.rollback(save_point=DROP_SHIP_SAVEPOINT)
 		raise
 
 
-def book_final_line(po, row, qty):
-	"""Purchase Order line qty = total delivered; its Sales Order line = sum of its drop-ship lines."""
+def book_final_line(po, row, qty) -> str | None:
+	"""Purchase Order line qty = total delivered; its Sales Order line = sum of its drop-ship lines.
+
+	Returns the Sales Order if its line was changed.
+	"""
 	total = get_total_delivered(row, qty)
 	if total != flt(row.qty, row.precision("qty")):
 		change_order_line("Purchase Order", po.name, row.name, row.idx, total, po)
@@ -469,11 +545,11 @@ def book_final_line(po, row, qty):
 
 	so_line = get_sales_order_line(row)
 	if not so_line:
-		return
+		return None
 
 	target_qty = get_so_target_qty(so_line, row.name, total)
 	if target_qty == flt(so_line.qty, so_line.qty_precision):
-		return
+		return None
 
 	below_billed = is_below_billed(so_line, target_qty)
 	change_order_line(
@@ -499,6 +575,8 @@ def book_final_line(po, row, qty):
 				format_qty(get_billed_qty(so_line)),
 			),
 		)
+
+	return so_line.parent
 
 
 def get_total_delivered(row, qty) -> float:
