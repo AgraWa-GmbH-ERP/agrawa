@@ -13,6 +13,7 @@ from frappe.utils import cint, flt, strip_html
 
 from agrawa.overrides.accounts_controller import _update_child_qty_rate
 from agrawa.overrides.service_items import get_service_item_codes
+from agrawa.overrides.spreader_fee import get_goods_tonnage, get_spreader_fee_item, get_spreader_fee_qty
 
 DEFAULT_TOLERANCE = 20
 SAVEPOINT = "agrawa_order_qty"
@@ -120,6 +121,7 @@ def adjust_orders_on_submit(doc, method=None):
 
 	Runs after ERPNext's on_submit, so the order line total already includes this document.
 	Returns and documents marked "Partial delivery" leave the order as it is.
+	A Sales Order with a changed goods line then gets its spreader fee updated (#200).
 	"""
 	if doc.is_return or doc.get("custom_partial_delivery"):
 		return
@@ -127,6 +129,7 @@ def adjust_orders_on_submit(doc, method=None):
 	source = SOURCES[doc.doctype]
 	line_doctype = f"{source.order_doctype} Item"
 	for order_name, lines in get_linked_lines(doc).items():
+		changed = False
 		for line_name in lines:
 			line = frappe.get_doc(line_doctype, line_name)
 			precision = line.precision("qty")
@@ -134,7 +137,11 @@ def adjust_orders_on_submit(doc, method=None):
 			if total <= 0 or total == flt(line.qty, precision):
 				continue
 
-			set_order_line_qty(source.order_doctype, order_name, line_name, total, doc)
+			if set_order_line_qty(source.order_doctype, order_name, line_name, total, doc):
+				changed = True
+
+		if changed and source.order_doctype == "Sales Order":
+			update_spreader_fee(order_name, doc)
 
 
 def restore_orders_on_cancel(doc, method=None):
@@ -225,6 +232,38 @@ def set_order_line_qty(
 
 	add_order_comment(order_doctype, order_name, line, new_qty, source_doc, restore)
 	return True
+
+
+def update_spreader_fee(order_name, source_doc):
+	"""Spreader fee lines of a Sales Order follow its goods tonnage, after a goods line changed (#200).
+
+	Goes through set_order_line_qty, so the original qty is kept and a comment is added. A refusal is
+	reported, never raised: the goods change stays (#200 log #9).
+	"""
+	spreader_fee_item = get_spreader_fee_item()
+	if not spreader_fee_item:
+		return
+
+	order = frappe.get_doc("Sales Order", order_name)
+	fee_rows = [row for row in order.items if row.item_code == spreader_fee_item]
+	if not fee_rows:
+		return
+
+	precision = fee_rows[0].precision("qty")
+	new_qty = get_spreader_fee_qty(get_goods_tonnage(order, spreader_fee_item), precision)
+	if new_qty is None:
+		return
+
+	for row in fee_rows:
+		if flt(row.qty, precision) == new_qty:
+			continue
+
+		# Service lines count as delivered once the goods are (#197), and "Update Items" refuses a qty
+		# below the delivered qty. Their delivered qty is derived, so it is cleared here and set again
+		# by the status update of "Update Items".
+		row.db_set("delivered_qty", 0, update_modified=False)
+		if not set_order_line_qty("Sales Order", order_name, row.name, new_qty, source_doc):
+			row.db_set("delivered_qty", row.delivered_qty, update_modified=False)
 
 
 def build_trans_items(order, line_name, new_qty) -> list[dict]:
