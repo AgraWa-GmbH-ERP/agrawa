@@ -9,7 +9,8 @@
   "excluded_item_groups",
   "excluded_items",
   "sales_order_delivery_section",
-  "service_item_group"
+  "service_item_group",
+  "spreader_fee_item"
  ],
  "fields": [
   {
@@ -42,13 +43,20 @@
    "label": "Service Item Group",
    "link_filters": "[[\"Item Group\",\"is_group\",\"=\",0]]",
    "options": "Item Group"
+  },
+  {
+   "description": "The quantity of this item on a Sales Order follows the delivered goods tonnage, rounded down to whole tonnes.",
+   "fieldname": "spreader_fee_item",
+   "fieldtype": "Link",
+   "label": "Spreader Fee Item",
+   "options": "Item"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-14 13:00:00.000000",
+ "modified": "2026-12-17 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Agrawa",
  "name": "Agrawa Settings",
