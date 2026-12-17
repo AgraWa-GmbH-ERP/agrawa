@@ -40,13 +40,7 @@ agrawa.stock_utils = {
 			lines.map((line) => agrawa.stock_utils.deviation_text(frm, line)).join("; "),
 		]);
 
-		return new Promise((resolve) => {
-			frappe.confirm(
-				message,
-				() => resolve(true),
-				() => resolve(false)
-			);
-		});
+		return agrawa.stock_utils.ask(message);
 	},
 
 	// Purchase Order Status > Delivered with drop-ship lines (#199): ask for the actual delivered qty
@@ -150,36 +144,124 @@ agrawa.stock_utils = {
 		}));
 	},
 
-	book_drop_ship_delivery(frm, dialog, values) {
-		const rows = agrawa.stock_utils.drop_ship_rows(values);
+	// Confirm: server preview, then the confirmations in turn (tolerance, nothing more delivered,
+	// invoiced Sales Order lines), then booking. "No" on any of them keeps the dialog open and
+	// changes nothing. Errors from the server also keep the dialog open.
+	async book_drop_ship_delivery(frm, dialog, values) {
+		const utils = agrawa.stock_utils;
+		const rows = utils.drop_ship_rows(values);
 		if (rows.some((row) => row.qty < 0)) {
 			frappe.msgprint(__("The delivered quantity cannot be negative."));
 			return;
 		}
 
+		const args = {
+			name: frm.doc.name,
+			lines: JSON.stringify(rows),
+			partial: values.partial ? 1 : 0,
+		};
 		dialog.disable_primary_action();
-		return frappe
-			.call({
+		try {
+			const preview = (
+				await frappe.call({
+					method: "agrawa.overrides.order_qty_deviation.preview_drop_ship_delivery",
+					type: "GET",
+					args,
+				})
+			).message;
+			const confirmed =
+				(await utils.confirm_deviation_lines(
+					frm,
+					preview.tolerance,
+					preview.deviations
+				)) &&
+				(await utils.confirm_nothing_more(frm, preview.nothing_more)) &&
+				(await utils.confirm_invoiced_lines(frm, preview.invoiced));
+			if (!confirmed) {
+				dialog.enable_primary_action();
+				return;
+			}
+
+			await frappe.call({
 				method: "agrawa.overrides.order_qty_deviation.mark_drop_ship_delivered",
-				args: {
-					name: frm.doc.name,
-					lines: JSON.stringify(rows),
-					partial: values.partial ? 1 : 0,
-				},
+				args,
 				freeze: true,
 				freeze_message: __("Booking the delivered quantity..."),
-			})
-			.then(
-				() => {
-					dialog.hide();
-					frappe.show_alert({
-						message: __("Delivered quantity booked"),
-						indicator: "green",
-					});
-					frm.reload_doc();
-				},
-				() => dialog.enable_primary_action()
+			});
+		} catch (e) {
+			dialog.enable_primary_action();
+			return;
+		}
+
+		dialog.hide();
+		frappe.show_alert({ message: __("Delivered quantity booked"), indicator: "green" });
+		frm.reload_doc();
+	},
+
+	// Final delivery with 0 entered for lines that had partial deliveries (log #24).
+	confirm_nothing_more(frm, lines) {
+		if (!lines || !lines.length) {
+			return Promise.resolve(true);
+		}
+
+		const qty_precision = precision("qty", frm.doc.items[0]);
+		const message = __(
+			"Nothing more was delivered for: {0}. Book the quantity delivered so far as final and mark the order as delivered?",
+			[
+				lines
+					.map((line) =>
+						__("{0}: {1} {2}", [
+							agrawa.stock_utils.item_label(line),
+							format_number(line.total, null, qty_precision),
+							frappe.utils.escape_html(line.uom),
+						])
+					)
+					.join("; "),
+			]
+		);
+		return agrawa.stock_utils.ask(message);
+	},
+
+	// Invoiced Sales Order lines whose qty changes (R11, log #23): one question per line.
+	async confirm_invoiced_lines(frm, lines) {
+		const qty_precision = precision("qty", frm.doc.items[0]);
+		const fmt = (qty) => format_number(qty, null, qty_precision);
+		for (const line of lines || []) {
+			const args = [
+				frappe.utils.escape_html(line.sales_order),
+				line.so_idx,
+				frappe.utils.escape_html(line.item_code),
+				fmt(line.billed_qty),
+				frappe.utils.escape_html(line.uom),
+				fmt(line.new_so_qty),
+				fmt(Math.abs(line.new_so_qty - line.billed_qty)),
+			];
+			const message =
+				line.direction === "less"
+					? __(
+							"Sales Order {0}, line {1} ({2}) is invoiced for {3} {4}. It becomes {5} {4}; a credit note for {6} {4} is needed. Continue?",
+							args
+					  )
+					: __(
+							"Sales Order {0}, line {1} ({2}) is fully invoiced ({3} {4}). It becomes {5} {4}; the additional {6} {4} need an additional invoice. Continue?",
+							args
+					  );
+			if (!(await agrawa.stock_utils.ask(message))) {
+				return false;
+			}
+		}
+		return true;
+	},
+
+	// frappe.confirm as a Promise: true for Yes, false for No or closing the dialog.
+	ask(message) {
+		return new Promise((resolve) => {
+			frappe.confirm(
+				message,
+				() => resolve(true),
+				() => resolve(false)
 			);
+		});
 	},
 
 	// Escaped: the grid shows Data values as HTML.
