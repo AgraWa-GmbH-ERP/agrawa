@@ -17,27 +17,36 @@ agrawa.stock_utils = {
 			})
 			.then((r) => {
 				const { tolerance, lines } = r.message || {};
-				if (!lines || !lines.length) {
-					return;
-				}
-
-				const tolerance_decimals = Number.isInteger(tolerance) ? 0 : 2;
-				const message = __("Deviation above {0} %: {1}. Book anyway?", [
-					format_number(tolerance, null, tolerance_decimals),
-					lines.map((line) => agrawa.stock_utils.deviation_text(frm, line)).join("; "),
-				]);
-
-				return new Promise((resolve) => {
-					frappe.confirm(
-						message,
-						() => resolve(),
-						() => {
+				return agrawa.stock_utils
+					.confirm_deviation_lines(frm, tolerance, lines)
+					.then((confirmed) => {
+						if (!confirmed) {
 							frappe.validated = false;
-							resolve();
 						}
-					);
-				});
+					});
 			});
+	},
+
+	// Ask "Book anyway?" for lines outside the tolerance (#198, #199). Resolves true when there is
+	// nothing to ask or the user says Yes; false for No or closing the dialog.
+	confirm_deviation_lines(frm, tolerance, lines) {
+		if (!lines || !lines.length) {
+			return Promise.resolve(true);
+		}
+
+		const tolerance_decimals = Number.isInteger(tolerance) ? 0 : 2;
+		const message = __("Deviation above {0} %: {1}. Book anyway?", [
+			format_number(tolerance, null, tolerance_decimals),
+			lines.map((line) => agrawa.stock_utils.deviation_text(frm, line)).join("; "),
+		]);
+
+		return new Promise((resolve) => {
+			frappe.confirm(
+				message,
+				() => resolve(true),
+				() => resolve(false)
+			);
+		});
 	},
 
 	deviation_text(frm, line) {
