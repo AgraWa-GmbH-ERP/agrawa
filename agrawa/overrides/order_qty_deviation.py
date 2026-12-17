@@ -543,7 +543,22 @@ def get_deliverable_purchase_order(name: str, for_update=False):
 	if not get_drop_ship_lines(po):
 		frappe.throw(_("Purchase Order {0} has no drop-ship lines").format(po.name))
 
+	check_conversion_factors(po)
 	return po
+
+
+def check_conversion_factors(po):
+	"""Each drop-ship line and its Sales Order line need a conversion factor, so that quantities can
+	be converted between the Purchase Order and the Sales Order unit (#199)."""
+	for row in get_drop_ship_lines(po):
+		so_line = get_sales_order_line(row)
+		if flt(row.conversion_factor) <= 0 or (so_line and flt(so_line.conversion_factor) <= 0):
+			frappe.throw(
+				_(
+					"Row {0} ({1}): no conversion factor between {2} and the unit of the Sales Order line. Set the conversion factor first."
+				).format(row.idx, row.item_code, row.uom),
+				title=_("Conversion factor missing"),
+			)
 
 
 def get_drop_ship_lines(po) -> list:
@@ -586,7 +601,9 @@ def get_drop_ship_delivered_qty(sales_order) -> dict:
 
 	A Purchase Order line counts with the qty recorded in the "Delivered" dialog
 	(custom_delivered_qty), also after Re-open. Without a recorded qty, it counts with its qty if the
-	Purchase Order is Delivered, as in ERPNext. The values are in the Purchase Order unit, as in ERPNext.
+	Purchase Order is Delivered, as in ERPNext. The qty is converted into the Sales Order unit
+	(Purchase Order factor / Sales Order factor). If a factor is missing, the qty is taken as it is:
+	this runs for every Sales Order update and must not fail; the dialog refuses such lines.
 	Returns {Sales Order Item name: delivered qty}.
 	"""
 	line_names = [row.name for row in sales_order.items if row.delivered_by_supplier]
@@ -601,6 +618,11 @@ def get_drop_ship_delivered_qty(sales_order) -> dict:
 				when po.status = 'Delivered' then poi.qty
 				else 0
 			end
+			* case
+				when poi.conversion_factor > 0 and soi.conversion_factor > 0
+				then poi.conversion_factor / soi.conversion_factor
+				else 1
+			end
 		)
 		from `tabPurchase Order Item` poi
 		join `tabPurchase Order` po on po.name = poi.parent
@@ -612,4 +634,5 @@ def get_drop_ship_delivered_qty(sales_order) -> dict:
 		""",
 		{"line_names": line_names},
 	)
-	return {line_name: flt(qty) for line_name, qty in rows}
+	precision = frappe.get_precision("Sales Order Item", "delivered_qty")
+	return {line_name: flt(qty, precision) for line_name, qty in rows}
