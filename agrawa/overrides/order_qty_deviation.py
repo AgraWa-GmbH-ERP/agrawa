@@ -312,18 +312,30 @@ def preview_drop_ship_delivery(name: str, lines: str, partial: int = 0) -> dict:
 	deviations: lines whose total delivered qty deviates from the original qty by more than the
 	tolerance (exactly the tolerance is accepted), in the format of get_qty_deviations.
 	invoiced: fully invoiced Sales Order lines whose qty would change, with direction "more" / "less".
+	nothing_more: lines with 0 entered, booked with the qty recorded so far (log #24).
 	A partial delivery changes no quantities and needs no confirmation (A1).
 	"""
 	po = get_deliverable_purchase_order(name)
 	partial = cint(partial)
 	delivery = parse_delivery_lines(po, lines, partial)
 	tolerance = get_tolerance()
-	result = {"tolerance": tolerance, "deviations": [], "invoiced": []}
+	result = {"tolerance": tolerance, "deviations": [], "invoiced": [], "nothing_more": []}
 	if partial:
 		return result
 
 	for row, qty in delivery:
 		total = get_total_delivered(row, qty)
+		if not qty:
+			result["nothing_more"].append(
+				{
+					"idx": row.idx,
+					"item_code": row.item_code,
+					"item_name": row.item_name,
+					"uom": row.uom,
+					"total": total,
+				}
+			)
+
 		ordered = flt(row.custom_original_qty) or flt(row.qty)
 		deviation = flt((total - ordered) / ordered * 100, 6) if ordered else 0
 		if abs(deviation) > tolerance:
@@ -568,8 +580,10 @@ def get_drop_ship_lines(po) -> list:
 def parse_delivery_lines(po, lines, partial) -> list[tuple]:
 	"""Check the dialog input and return [(Purchase Order Item row, delivered qty)].
 
-	Final delivery: every drop-ship line once, each qty > 0. Partial delivery: any drop-ship lines,
-	each qty >= 0, at least one qty > 0.
+	Final delivery: every drop-ship line once, each qty >= 0; a line with 0 needs a qty recorded by
+	earlier partial deliveries (the rest never came, or the Purchase Order was re-opened).
+	Partial delivery: any drop-ship lines, each qty >= 0, at least one qty > 0; the recorded total
+	must stay below the line qty, otherwise it is a final delivery.
 	"""
 	rows = {row.name: row for row in get_drop_ship_lines(po)}
 	result = []
@@ -582,8 +596,17 @@ def parse_delivery_lines(po, lines, partial) -> list[tuple]:
 		if qty < 0:
 			frappe.throw(_("Row {0}: the delivered quantity cannot be negative").format(row.idx))
 
-		if not partial and qty == 0:
+		total = get_total_delivered(row, qty)
+		if not partial and total == 0:
 			frappe.throw(_("Row {0}: the delivered quantity must be greater than 0").format(row.idx))
+
+		if partial and qty and total >= flt(row.qty, row.precision("qty")):
+			frappe.throw(
+				_(
+					'Row {0}: with this partial delivery {1} {2} of {3} {2} are delivered. Untick "Partial delivery" to book the final delivery.'
+				).format(row.idx, format_qty(total), row.uom, format_qty(row.qty)),
+				title=_("Not a partial delivery"),
+			)
 
 		result.append((row, qty))
 
