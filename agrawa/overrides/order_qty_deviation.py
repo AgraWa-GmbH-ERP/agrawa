@@ -163,7 +163,14 @@ def restore_orders_on_cancel(doc, method=None):
 
 
 def set_order_line_qty(
-	order_doctype, order_name, line_name, new_qty, source_doc, restore=False, raise_on_refusal=False
+	order_doctype,
+	order_name,
+	line_name,
+	new_qty,
+	source_doc,
+	restore=False,
+	raise_on_refusal=False,
+	allow_below_billed=False,
 ) -> bool:
 	"""Set one order line to new_qty the way "Update Items" does.
 
@@ -173,7 +180,8 @@ def set_order_line_qty(
 	otherwise "Update Items" refuses a qty below the old one (#199).
 	If ERPNext refuses the change, nothing is changed. With raise_on_refusal the error is raised to
 	the caller; otherwise the user gets a message, an Error Log is written and the caller's
-	submit / cancel goes on. Returns True if the line was changed.
+	submit / cancel goes on. allow_below_billed lets the amount fall below the billed amount (#199).
+	Returns True if the line was changed.
 	"""
 	line_doctype = f"{order_doctype} Item"
 	line = frappe.db.get_value(
@@ -196,7 +204,13 @@ def set_order_line_qty(
 
 		order = frappe.get_doc(order_doctype, order_name)
 		trans_items = build_trans_items(order, line_name, new_qty)
-		_update_child_qty_rate(order_doctype, json.dumps(trans_items), order_name, ignore_permissions=True)
+		_update_child_qty_rate(
+			order_doctype,
+			json.dumps(trans_items),
+			order_name,
+			ignore_permissions=True,
+			allow_below_billed=allow_below_billed,
+		)
 
 		if restore:
 			frappe.db.set_value(line_doctype, line_name, "custom_original_qty", 0, update_modified=False)
@@ -311,7 +325,8 @@ def preview_drop_ship_delivery(name: str, lines: str, partial: int = 0) -> dict:
 
 	deviations: lines whose total delivered qty deviates from the original qty by more than the
 	tolerance (exactly the tolerance is accepted), in the format of get_qty_deviations.
-	invoiced: fully invoiced Sales Order lines whose qty would change, with direction "more" / "less".
+	invoiced: Sales Order lines whose new amount falls below the invoiced amount ("less", credit note
+	needed), or fully invoiced lines that grow ("more", additional invoice needed).
 	nothing_more: lines with 0 entered, booked with the qty recorded so far (log #24).
 	A partial delivery changes no quantities and needs no confirmation (A1).
 	"""
@@ -352,22 +367,32 @@ def preview_drop_ship_delivery(name: str, lines: str, partial: int = 0) -> dict:
 			)
 
 		so_line = get_sales_order_line(row)
-		if not so_line or not is_fully_invoiced(so_line):
+		if not so_line or not flt(so_line.billed_amt):
 			continue
 
 		target_qty = get_so_target_qty(so_line, row.name, total)
-		if target_qty != flt(so_line.qty, so_line.qty_precision):
-			result["invoiced"].append(
-				{
-					"sales_order": so_line.parent,
-					"so_idx": so_line.idx,
-					"item_code": so_line.item_code,
-					"uom": so_line.uom,
-					"so_qty": flt(so_line.qty),
-					"new_so_qty": target_qty,
-					"direction": "more" if target_qty > so_line.qty else "less",
-				}
-			)
+		if target_qty == flt(so_line.qty, so_line.qty_precision):
+			continue
+
+		if is_below_billed(so_line, target_qty):
+			direction = "less"
+		elif target_qty > so_line.qty and is_fully_invoiced(so_line):
+			direction = "more"
+		else:
+			continue
+
+		result["invoiced"].append(
+			{
+				"sales_order": so_line.parent,
+				"so_idx": so_line.idx,
+				"item_code": so_line.item_code,
+				"uom": so_line.uom,
+				"so_qty": flt(so_line.qty),
+				"billed_qty": get_billed_qty(so_line),
+				"new_so_qty": target_qty,
+				"direction": direction,
+			}
+		)
 
 	return result
 
@@ -418,8 +443,8 @@ def record_final_delivery(po, delivery):
 	marked Delivered.
 
 	All or nothing: if "Update Items" refuses a change, everything is rolled back and the error is
-	raised, so the dialog stays open. A fully invoiced Sales Order line that would get a lower qty
-	keeps its qty on purpose (R11); a comment says why.
+	raised, so the dialog stays open. A Sales Order line may fall below its invoiced amount, which the
+	user confirmed in the dialog (R11, log #23); a comment says a credit note is needed.
 	"""
 	frappe.db.savepoint(DROP_SHIP_SAVEPOINT)
 	try:
@@ -450,17 +475,30 @@ def book_final_line(po, row, qty):
 	if target_qty == flt(so_line.qty, so_line.qty_precision):
 		return
 
-	if target_qty < so_line.qty and is_fully_invoiced(so_line):
+	below_billed = is_below_billed(so_line, target_qty)
+	change_order_line(
+		"Sales Order",
+		so_line.parent,
+		so_line.name,
+		so_line.idx,
+		target_qty,
+		po,
+		allow_below_billed=below_billed,
+	)
+	if below_billed:
 		add_info_comment(
 			"Sales Order",
 			so_line.parent,
 			_(
-				"Line {0} ({1}): qty not reduced to {2} {3} because the line is already invoiced; a credit note is needed"
-			).format(so_line.idx, so_line.item_code, format_qty(target_qty), so_line.uom),
+				"Line {0} ({1}): qty lowered to {2} {3}, below the invoiced qty {4} {3}; a credit note is needed"
+			).format(
+				so_line.idx,
+				so_line.item_code,
+				format_qty(target_qty),
+				so_line.uom,
+				format_qty(get_billed_qty(so_line)),
+			),
 		)
-		return
-
-	change_order_line("Sales Order", so_line.parent, so_line.name, so_line.idx, target_qty, po)
 
 
 def get_total_delivered(row, qty) -> float:
@@ -468,10 +506,18 @@ def get_total_delivered(row, qty) -> float:
 	return flt(flt(row.custom_delivered_qty) + qty, row.precision("qty"))
 
 
-def change_order_line(order_doctype, order_name, line_name, idx, new_qty, po):
+def change_order_line(order_doctype, order_name, line_name, idx, new_qty, po, allow_below_billed=False):
 	"""set_order_line_qty for the dialog: a refusal is raised with the order and line it concerns."""
 	try:
-		set_order_line_qty(order_doctype, order_name, line_name, new_qty, po, raise_on_refusal=True)
+		set_order_line_qty(
+			order_doctype,
+			order_name,
+			line_name,
+			new_qty,
+			po,
+			raise_on_refusal=True,
+			allow_below_billed=allow_below_billed,
+		)
 	except frappe.ValidationError as error:
 		frappe.throw(
 			_("{0} {1}, line {2}: the quantity could not be changed: {3}").format(
@@ -497,6 +543,7 @@ def get_sales_order_line(row):
 			"qty",
 			"uom",
 			"conversion_factor",
+			"rate",
 			"amount",
 			"billed_amt",
 			"docstatus",
@@ -532,6 +579,19 @@ def get_so_target_qty(so_line, po_item_name, new_po_qty) -> float:
 		for line in po_lines
 	)
 	return flt(stock_qty / flt(so_line.conversion_factor or 1), so_line.qty_precision)
+
+
+def is_below_billed(so_line, new_qty) -> bool:
+	"""The Sales Order line amount for new_qty would be below the amount already invoiced."""
+	precision = frappe.get_precision("Sales Order Item", "amount")
+	return flt(so_line.billed_amt, precision) > flt(flt(so_line.rate) * new_qty, precision)
+
+
+def get_billed_qty(so_line) -> float:
+	"""Invoiced qty of a Sales Order line, from its billed amount and rate."""
+	if not flt(so_line.rate):
+		return 0
+	return flt(flt(so_line.billed_amt) / flt(so_line.rate), so_line.qty_precision)
 
 
 def is_fully_invoiced(so_line) -> bool:
