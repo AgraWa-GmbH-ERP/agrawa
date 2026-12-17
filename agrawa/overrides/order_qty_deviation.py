@@ -485,22 +485,30 @@ def record_final_delivery(po, delivery):
 	All or nothing: if "Update Items" refuses a change, everything is rolled back and the error is
 	raised, so the dialog stays open. A Sales Order line may fall below its invoiced amount, which the
 	user confirmed in the dialog (R11, log #23); a comment says a credit note is needed.
+	Then the changed Sales Orders get their spreader fee updated; a refusal there is only reported (#200).
 	"""
 	frappe.db.savepoint(DROP_SHIP_SAVEPOINT)
 	try:
+		changed_orders = set()
 		for row, qty in delivery:
-			book_final_line(po, row, qty)
+			if sales_order := book_final_line(po, row, qty):
+				changed_orders.add(sales_order)
 
 		po.reload()
 		po.update_status("Delivered")
 		po.update_delivered_qty_in_sales_order()
+		for sales_order in sorted(changed_orders):
+			update_spreader_fee(sales_order, po)
 	except Exception:
 		frappe.db.rollback(save_point=DROP_SHIP_SAVEPOINT)
 		raise
 
 
-def book_final_line(po, row, qty):
-	"""Purchase Order line qty = total delivered; its Sales Order line = sum of its drop-ship lines."""
+def book_final_line(po, row, qty) -> str | None:
+	"""Purchase Order line qty = total delivered; its Sales Order line = sum of its drop-ship lines.
+
+	Returns the Sales Order if its line was changed.
+	"""
 	total = get_total_delivered(row, qty)
 	if total != flt(row.qty, row.precision("qty")):
 		change_order_line("Purchase Order", po.name, row.name, row.idx, total, po)
@@ -509,11 +517,11 @@ def book_final_line(po, row, qty):
 
 	so_line = get_sales_order_line(row)
 	if not so_line:
-		return
+		return None
 
 	target_qty = get_so_target_qty(so_line, row.name, total)
 	if target_qty == flt(so_line.qty, so_line.qty_precision):
-		return
+		return None
 
 	below_billed = is_below_billed(so_line, target_qty)
 	change_order_line(
@@ -539,6 +547,8 @@ def book_final_line(po, row, qty):
 				format_qty(get_billed_qty(so_line)),
 			),
 		)
+
+	return so_line.parent
 
 
 def get_total_delivered(row, qty) -> float:
